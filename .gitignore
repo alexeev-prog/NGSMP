@@ -53,3 +53,9 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+*.o
+src/*.o
+music/
+format-code.py
+ngsmp
