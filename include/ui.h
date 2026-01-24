@@ -22,5 +22,7 @@ void draw_track_info();
 void draw_center_line();
 void update_playlist_offset();
 void clear_line_from(int row, int col);
+void display_left_panel_instant();
+void update_accent_color_from_cover(const char* cover_path);
 
 #endif

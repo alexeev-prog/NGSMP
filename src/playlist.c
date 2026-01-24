@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include "playlist.h"
 
 #include <dirent.h>
@@ -30,41 +31,174 @@ static void format_date(time_t mtime, char* buffer, size_t buf_size) {
     strftime(buffer, buf_size, "%Y-%m-%d %H:%M", tm_info);
 }
 
-static int extract_embedded_cover(const char* filename, char* cover_path) {
-    TagLib_File* file = taglib_file_new(filename);
-    if (!file) {
+int extract_embedded_cover(const char* filename, char* cover_path) {
+    if (!filename || !cover_path) {
         return 0;
     }
 
-    int success = 0;
+    const char* ext = strrchr(filename, '.');
+    if (!ext || strcasecmp(ext, ".mp3") != 0) {
+        return 0;
+    }
 
-#ifdef TAGLIB_WITH_ID3V2
-    TagLib_Tag* tag = taglib_file_tag(file);
-    if (tag) {
-        const TagLib_AudioProperties* properties = taglib_file_audioproperties(file);
-        if (properties) {
-            char temp_path[] = "/tmp/ngsmp_cover_XXXXXX.jpg";
-            int fd = mkstemps(temp_path, 4);
-            if (fd != -1) {
-                close(fd);
+    char temp_path[64];
+    static int counter = 0;
+    snprintf(temp_path, sizeof(temp_path), "/tmp/ngsmp_cover_%d_%d.jpg", getpid(), counter++);
 
-                FILE* fp = fopen(temp_path, "wb");
-                if (fp) {
-                    fclose(fp);
-                    strncpy(cover_path, temp_path, 511);
-                    cover_path[511] = '\0';
-                    success = 1;
+    char command[1024];
+    snprintf(command,
+             sizeof(command),
+             "ffmpeg -loglevel quiet -i \"%s\" -an -vcodec copy \"%s\" 2>/dev/null",
+             filename,
+             temp_path);
+
+    system(command);
+
+    struct stat st;
+    if (stat(temp_path, &st) == 0 && st.st_size > 1000) {
+        strncpy(cover_path, temp_path, 511);
+        cover_path[511] = '\0';
+        return 1;
+    } else {
+        if (access(temp_path, F_OK) == 0) {
+            remove(temp_path);
+        }
+        return 0;
+    }
+}
+
+static void load_track_metadata(const char* filename, Track* track) {
+    struct stat file_stat;
+    if (stat(filename, &file_stat) == 0) {
+        track->file_size = file_stat.st_size;
+        format_file_size(track->file_size, track->file_size_str, sizeof(track->file_size_str));
+        format_date(file_stat.st_mtime, track->modified_date, sizeof(track->modified_date));
+    } else {
+        track->file_size = 0;
+        strcpy(track->file_size_str, "Unknown");
+        strcpy(track->modified_date, "Unknown");
+    }
+
+    const char* ext = strrchr(filename, '.');
+    if (ext) {
+        if (strcasecmp(ext, ".mp3") == 0) {
+            track->file_type = 1;
+            TagLib_File* file = taglib_file_new(filename);
+            if (file != NULL) {
+                const TagLib_Tag* tag = taglib_file_tag(file);
+                if (tag != NULL) {
+                    const char* title = taglib_tag_title(tag);
+                    const char* artist = taglib_tag_artist(tag);
+                    const char* album = taglib_tag_album(tag);
+
+                    if (title != NULL && strlen(title) > 0) {
+                        strncpy(track->title, title, sizeof(track->title) - 1);
+                        track->title[sizeof(track->title) - 1] = '\0';
+                    } else {
+                        const char* basename = strrchr(filename, '/');
+                        basename = basename ? basename + 1 : filename;
+                        strncpy(track->title, basename, sizeof(track->title) - 1);
+                        track->title[sizeof(track->title) - 1] = '\0';
+                        char* dot = strrchr(track->title, '.');
+                        if (dot) {
+                            *dot = '\0';
+                        }
+                    }
+
+                    if (artist != NULL && strlen(artist) > 0) {
+                        strncpy(track->author, artist, sizeof(track->author) - 1);
+                        track->author[sizeof(track->author) - 1] = '\0';
+                    } else {
+                        strncpy(track->author, "Unknown", sizeof(track->author) - 1);
+                    }
+
+                    if (album != NULL && strlen(album) > 0) {
+                        strncpy(track->album, album, sizeof(track->album) - 1);
+                        track->album[sizeof(track->album) - 1] = '\0';
+                    } else {
+                        strncpy(track->album, "Unknown", sizeof(track->album) - 1);
+                    }
+
+                    taglib_tag_free_strings();
                 }
+
+                const TagLib_AudioProperties* properties = taglib_file_audioproperties(file);
+                if (properties != NULL) {
+                    track->duration = taglib_audioproperties_length(properties);
+                    int bitrate = taglib_audioproperties_bitrate(properties);
+                    snprintf(track->codec_info, sizeof(track->codec_info), "MP3 %dkbps", bitrate);
+                }
+                taglib_file_free(file);
+            } else {
+                snprintf(track->codec_info, sizeof(track->codec_info), "MP3");
+                const char* basename = strrchr(filename, '/');
+                basename = basename ? basename + 1 : filename;
+                strncpy(track->title, basename, sizeof(track->title) - 1);
+                track->title[sizeof(track->title) - 1] = '\0';
+                char* dot = strrchr(track->title, '.');
+                if (dot) {
+                    *dot = '\0';
+                }
+                strncpy(track->author, "Unknown", sizeof(track->author) - 1);
+                strncpy(track->album, "Unknown", sizeof(track->album) - 1);
+            }
+        } else if (strcasecmp(ext, ".wav") == 0) {
+            track->file_type = 0;
+            SF_INFO sfinfo;
+            memset(&sfinfo, 0, sizeof(sfinfo));
+            SNDFILE* sndfile = sf_open(filename, SFM_READ, &sfinfo);
+            if (sndfile) {
+                if (sfinfo.format & SF_FORMAT_FLOAT) {
+                    snprintf(track->codec_info, sizeof(track->codec_info), "WAV Float");
+                } else if (sfinfo.format & SF_FORMAT_PCM_16) {
+                    snprintf(track->codec_info, sizeof(track->codec_info), "WAV 16-bit");
+                } else if (sfinfo.format & SF_FORMAT_PCM_24) {
+                    snprintf(track->codec_info, sizeof(track->codec_info), "WAV 24-bit");
+                } else if (sfinfo.format & SF_FORMAT_PCM_32) {
+                    snprintf(track->codec_info, sizeof(track->codec_info), "WAV 32-bit");
+                } else {
+                    snprintf(track->codec_info, sizeof(track->codec_info), "WAV");
+                }
+
+                const char* basename = strrchr(filename, '/');
+                basename = basename ? basename + 1 : filename;
+                strncpy(track->title, basename, sizeof(track->title) - 1);
+                track->title[sizeof(track->title) - 1] = '\0';
+                char* dot = strrchr(track->title, '.');
+                if (dot) {
+                    *dot = '\0';
+                }
+
+                strncpy(track->author, "Unknown", sizeof(track->author) - 1);
+                strncpy(track->album, "Unknown", sizeof(track->album) - 1);
+
+                double duration_d = (double)sfinfo.frames / sfinfo.samplerate;
+                track->duration = (int)(duration_d + 0.5);
+
+                sf_close(sndfile);
+            } else {
+                snprintf(track->codec_info, sizeof(track->codec_info), "WAV");
+                const char* basename = strrchr(filename, '/');
+                basename = basename ? basename + 1 : filename;
+                strncpy(track->title, basename, sizeof(track->title) - 1);
+                track->title[sizeof(track->title) - 1] = '\0';
+                char* dot = strrchr(track->title, '.');
+                if (dot) {
+                    *dot = '\0';
+                }
+                strncpy(track->author, "Unknown", sizeof(track->author) - 1);
+                strncpy(track->album, "Unknown", sizeof(track->album) - 1);
             }
         }
     }
-#endif
 
-    taglib_file_free(file);
-    return success;
+    track->time_remaining = track->duration;
+    track->has_embedded_cover = 0;
+    track->cover_extracted = 0;
+    track->cover_path[0] = '\0';
 }
 
-void load_playlist(const char* directory) {
+void load_playlist(const char* directory, int fast_mode) {
     DIR* dir;
     struct dirent* entry;
     int track_count = 0;
@@ -104,8 +238,14 @@ void load_playlist(const char* directory) {
                 Track* track = &playlist.tracks[playlist.count];
                 strncpy(track->filename, fullpath, sizeof(track->filename) - 1);
                 track->filename[sizeof(track->filename) - 1] = '\0';
-                get_audio_info(fullpath, track);
+
+                load_track_metadata(fullpath, track);
+
                 playlist.count++;
+
+                if (playlist.count % 20 == 0) {
+                    printf("Loaded %d tracks...\n", playlist.count);
+                }
             }
         }
     }
@@ -116,135 +256,73 @@ void load_playlist(const char* directory) {
     playlist.position = 0;
 }
 
-void get_audio_info(const char* filename, Track* track) {
-    struct stat file_stat;
-    if (stat(filename, &file_stat) == 0) {
-        track->file_size = file_stat.st_size;
-        format_file_size(track->file_size, track->file_size_str, sizeof(track->file_size_str));
-        format_date(file_stat.st_mtime, track->modified_date, sizeof(track->modified_date));
-    } else {
-        track->file_size = 0;
-        strcpy(track->file_size_str, "Unknown");
-        strcpy(track->modified_date, "Unknown");
-    }
-
-    track->has_embedded_cover = 0;
-    track->cover_path[0] = '\0';
-
-    if (!only_cover) {
-        const char* ext = strrchr(filename, '.');
-        if (ext && strcasecmp(ext, ".mp3") == 0) {
-            track->has_embedded_cover = extract_embedded_cover(filename, track->cover_path);
-        }
+void get_audio_info(const char* filename, Track* track, int extract_now) {
+    if (!track->cover_extracted && !only_cover && extract_now) {
+        track->has_embedded_cover = extract_embedded_cover(filename, track->cover_path);
+        track->cover_extracted = 1;
     }
 
     const char* ext = strrchr(filename, '.');
-    if (ext) {
-        if (strcasecmp(ext, ".mp3") == 0) {
-            track->file_type = 1;
-            snprintf(track->codec_info, sizeof(track->codec_info), "MP3");
+    if (ext && strcasecmp(ext, ".mp3") == 0) {
+        TagLib_File* file = taglib_file_new(filename);
+        if (file != NULL) {
+            const TagLib_Tag* tag = taglib_file_tag(file);
+            if (tag != NULL) {
+                const char* title = taglib_tag_title(tag);
+                const char* artist = taglib_tag_artist(tag);
+                const char* album = taglib_tag_album(tag);
 
-            TagLib_File* file = taglib_file_new(filename);
-            if (file != NULL) {
-                const TagLib_AudioProperties* properties = taglib_file_audioproperties(file);
-                if (properties != NULL) {
-                    int bitrate = taglib_audioproperties_bitrate(properties);
-                    if (bitrate > 0) {
-                        snprintf(track->codec_info, sizeof(track->codec_info), "MP3 %dkbps", bitrate);
-                    }
+                if (title != NULL && strlen(title) > 0) {
+                    strncpy(track->title, title, sizeof(track->title) - 1);
+                    track->title[sizeof(track->title) - 1] = '\0';
                 }
-                taglib_file_free(file);
-            }
-        } else {
-            track->file_type = 0;
-            snprintf(track->codec_info, sizeof(track->codec_info), "WAV");
 
-            SF_INFO sfinfo;
-            memset(&sfinfo, 0, sizeof(sfinfo));
-            SNDFILE* sndfile = sf_open(filename, SFM_READ, &sfinfo);
-            if (sndfile) {
-                if (sfinfo.format & SF_FORMAT_FLOAT) {
-                    snprintf(track->codec_info, sizeof(track->codec_info), "WAV Float");
-                } else if (sfinfo.format & SF_FORMAT_PCM_16) {
-                    snprintf(track->codec_info, sizeof(track->codec_info), "WAV 16-bit");
-                } else if (sfinfo.format & SF_FORMAT_PCM_24) {
-                    snprintf(track->codec_info, sizeof(track->codec_info), "WAV 24-bit");
-                } else if (sfinfo.format & SF_FORMAT_PCM_32) {
-                    snprintf(track->codec_info, sizeof(track->codec_info), "WAV 32-bit");
+                if (artist != NULL && strlen(artist) > 0) {
+                    strncpy(track->author, artist, sizeof(track->author) - 1);
+                    track->author[sizeof(track->author) - 1] = '\0';
                 }
-                sf_close(sndfile);
+
+                if (album != NULL && strlen(album) > 0) {
+                    strncpy(track->album, album, sizeof(track->album) - 1);
+                    track->album[sizeof(track->album) - 1] = '\0';
+                }
+
+                taglib_tag_free_strings();
             }
+
+            const TagLib_AudioProperties* properties = taglib_file_audioproperties(file);
+            if (properties != NULL) {
+                track->duration = taglib_audioproperties_length(properties);
+                int bitrate = taglib_audioproperties_bitrate(properties);
+                if (bitrate > 0) {
+                    snprintf(track->codec_info, sizeof(track->codec_info), "MP3 %dkbps", bitrate);
+                }
+            }
+            taglib_file_free(file);
+        }
+    } else if (ext && strcasecmp(ext, ".wav") == 0) {
+        SF_INFO sfinfo;
+        memset(&sfinfo, 0, sizeof(sfinfo));
+        SNDFILE* sndfile = sf_open(filename, SFM_READ, &sfinfo);
+        if (sndfile) {
+            if (sfinfo.format & SF_FORMAT_FLOAT) {
+                snprintf(track->codec_info, sizeof(track->codec_info), "WAV Float");
+            } else if (sfinfo.format & SF_FORMAT_PCM_16) {
+                snprintf(track->codec_info, sizeof(track->codec_info), "WAV 16-bit");
+            } else if (sfinfo.format & SF_FORMAT_PCM_24) {
+                snprintf(track->codec_info, sizeof(track->codec_info), "WAV 24-bit");
+            } else if (sfinfo.format & SF_FORMAT_PCM_32) {
+                snprintf(track->codec_info, sizeof(track->codec_info), "WAV 32-bit");
+            }
+
+            double duration_d = (double)sfinfo.frames / sfinfo.samplerate;
+            track->duration = (int)(duration_d + 0.5);
+
+            sf_close(sndfile);
         }
     }
 
-    TagLib_File* file;
-    TagLib_Tag* tag;
-    const TagLib_AudioProperties* properties;
-
-    file = taglib_file_new(filename);
-
-    if (file != NULL) {
-        tag = taglib_file_tag(file);
-
-        if (tag != NULL) {
-            const char* title = taglib_tag_title(tag);
-            const char* artist = taglib_tag_artist(tag);
-            const char* album = taglib_tag_album(tag);
-
-            if (title != NULL && strlen(title) > 0) {
-                strncpy(track->title, title, sizeof(track->title) - 1);
-                track->title[sizeof(track->title) - 1] = '\0';
-            } else {
-                const char* basename = strrchr(filename, '/');
-                basename = basename ? basename + 1 : filename;
-                strncpy(track->title, basename, sizeof(track->title) - 1);
-                track->title[sizeof(track->title) - 1] = '\0';
-
-                char* dot = strrchr(track->title, '.');
-                if (dot) {
-                    *dot = '\0';
-                }
-            }
-
-            if (artist != NULL && strlen(artist) > 0) {
-                strncpy(track->author, artist, sizeof(track->author) - 1);
-                track->author[sizeof(track->author) - 1] = '\0';
-            } else {
-                strncpy(track->author, "Unknown", sizeof(track->author) - 1);
-            }
-
-            if (album != NULL && strlen(album) > 0) {
-                strncpy(track->album, album, sizeof(track->album) - 1);
-                track->album[sizeof(track->album) - 1] = '\0';
-            } else {
-                strncpy(track->album, "Unknown", sizeof(track->album) - 1);
-            }
-
-            taglib_tag_free_strings();
-        }
-
-        properties = taglib_file_audioproperties(file);
-        if (properties != NULL) {
-            track->duration = taglib_audioproperties_length(properties);
-        } else {
-            track->duration = get_audio_duration(filename);
-        }
-
-        taglib_file_free(file);
-    } else {
-        const char* basename = strrchr(filename, '/');
-        basename = basename ? basename + 1 : filename;
-        strncpy(track->title, basename, sizeof(track->title) - 1);
-        track->title[sizeof(track->title) - 1] = '\0';
-
-        char* dot = strrchr(track->title, '.');
-        if (dot) {
-            *dot = '\0';
-        }
-
-        strncpy(track->author, "Unknown", sizeof(track->author) - 1);
-        strncpy(track->album, "Unknown", sizeof(track->album) - 1);
-
+    if (track->duration <= 0) {
         track->duration = get_audio_duration(filename);
     }
 
@@ -252,22 +330,17 @@ void get_audio_info(const char* filename, Track* track) {
 }
 
 int get_audio_duration(const char* filename) {
-    TagLib_File* file;
-    const TagLib_AudioProperties* properties;
-    int duration = 180;
-
-    file = taglib_file_new(filename);
-
+    TagLib_File* file = taglib_file_new(filename);
     if (file != NULL) {
-        properties = taglib_file_audioproperties(file);
+        const TagLib_AudioProperties* properties = taglib_file_audioproperties(file);
         if (properties != NULL) {
-            duration = taglib_audioproperties_length(properties);
+            int duration = taglib_audioproperties_length(properties);
+            taglib_file_free(file);
+            if (duration > 0) {
+                return duration;
+            }
         }
         taglib_file_free(file);
-
-        if (duration > 0) {
-            return duration;
-        }
     }
 
     SF_INFO sfinfo;
@@ -321,14 +394,16 @@ void shuffle_playlist() {
     }
 
     playlist.current = 0;
-    draw_track_list_only();
-    draw_status_only();
+    draw_interface();
 }
 
 void next_track() {
     if (playlist.count == 0) {
         return;
     }
+
+    stop_playback();
+    msleep(50);
 
     if (playback_mode == PLAYBACK_MODE_SHUFFLE) {
         playlist.current = rand() % playlist.count;
@@ -341,10 +416,16 @@ void next_track() {
     }
 
     playlist.position = 0;
-    stop_playback();
 
     if (playlist.current < playlist.count) {
         Track* current_track = &playlist.tracks[playlist.current];
+
+        if (!current_track->cover_extracted && !only_cover) {
+            current_track->has_embedded_cover =
+                extract_embedded_cover(current_track->filename, current_track->cover_path);
+            current_track->cover_extracted = 1;
+        }
+
         current_track->time_remaining = current_track->duration;
     }
 
@@ -352,8 +433,7 @@ void next_track() {
 
     update_playlist_offset();
     display_left_panel();
-    draw_track_list_only();
-    draw_status_only();
+    draw_interface();
 }
 
 void prev_track() {
@@ -361,28 +441,36 @@ void prev_track() {
         return;
     }
 
+    stop_playback();
+    msleep(50);
+
     if (playlist.current > 0) {
         playlist.current--;
         playlist.position = 0;
-        stop_playback();
 
         if (playlist.current < playlist.count) {
             Track* current_track = &playlist.tracks[playlist.current];
+
+            if (!current_track->cover_extracted && !only_cover) {
+                current_track->has_embedded_cover =
+                    extract_embedded_cover(current_track->filename, current_track->cover_path);
+                current_track->cover_extracted = 1;
+            }
+
             current_track->time_remaining = current_track->duration;
         }
         playlist.playing = 0;
 
         update_playlist_offset();
         display_left_panel();
-        draw_track_list_only();
-        draw_status_only();
+        draw_interface();
     }
 }
 
 void toggle_pause() {
     if (playback_thread_running) {
         playlist.playing = !playlist.playing;
-        draw_status_only();
+        draw_interface();
     } else if (playlist.count > 0) {
         playlist.playing = 1;
         start_playback();
@@ -396,8 +484,15 @@ void start_playback() {
     }
 
     stop_playback();
+    msleep(50);
 
     Track* current_track = &playlist.tracks[playlist.current];
+
+    if (!current_track->cover_extracted && !only_cover) {
+        current_track->has_embedded_cover =
+            extract_embedded_cover(current_track->filename, current_track->cover_path);
+        current_track->cover_extracted = 1;
+    }
 
     playback_thread_running = 1;
 
@@ -418,6 +513,11 @@ void auto_next_track() {
         return;
     }
 
+    stop_playback();
+    msleep(50);
+
+    draw_interface();
+
     if (playback_mode == PLAYBACK_MODE_REPEAT_ONE) {
         playlist.position = 0;
         if (playlist.playing) {
@@ -430,8 +530,6 @@ void auto_next_track() {
             start_playback();
         }
         display_left_panel();
-        draw_track_list_only();
-        draw_status_only();
     } else if (playlist.current < playlist.count - 1) {
         playlist.current++;
         playlist.position = 0;
@@ -439,8 +537,6 @@ void auto_next_track() {
             start_playback();
         }
         display_left_panel();
-        draw_track_list_only();
-        draw_status_only();
     } else if (playback_mode == PLAYBACK_MODE_REPEAT_ALL) {
         playlist.current = 0;
         playlist.position = 0;
@@ -448,8 +544,6 @@ void auto_next_track() {
             start_playback();
         }
         display_left_panel();
-        draw_track_list_only();
-        draw_status_only();
     } else {
         playlist.playing = 0;
         playlist.position = 0;

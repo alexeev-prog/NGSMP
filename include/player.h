@@ -34,6 +34,8 @@ extern int is_muted;
 extern int playlist_offset;
 extern PlaybackMode playback_mode;
 extern int only_cover;
+extern int fast_mode;
+extern ConverterMode cover_mode;
 
 #define ALSA_BUFFER_SIZE 4096
 #define ALSA_PERIOD_SIZE 1024
@@ -55,6 +57,8 @@ typedef struct {
     char codec_info[32];
     char cover_path[512];
     int has_embedded_cover;
+    int cover_extracted;
+    int metadata_loaded;
 } Track;
 
 typedef struct {
@@ -63,6 +67,7 @@ typedef struct {
     int current;
     int playing;
     int position;
+    int last_drawn_track;
 } Playlist;
 
 extern struct termios original_termios;

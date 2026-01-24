@@ -18,6 +18,7 @@ int is_muted = 0;
 int playlist_offset = 0;
 PlaybackMode playback_mode = PLAYBACK_MODE_NORMAL;
 int only_cover = 0;
+int fast_mode = 0;
 
 unsigned char accent_r = 255;
 unsigned char accent_g = 255;

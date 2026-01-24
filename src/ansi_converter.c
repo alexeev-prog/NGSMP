@@ -291,7 +291,9 @@ static void render_blocks_to_buffer(ConverterImage* img,
             }
         }
         if (*buffer_len + 2 < capacity) {
-            (*buffer)[(*buffer_len)++] = '\n';
+            if (y < out_height - 1) {
+                (*buffer)[(*buffer_len)++] = '\n';
+            }
             (*buffer)[*buffer_len] = '\0';
         }
     }
@@ -353,7 +355,9 @@ static void render_ascii_to_buffer(ConverterImage* img,
             }
         }
         if (*buffer_len + 2 < capacity) {
-            (*buffer)[(*buffer_len)++] = '\n';
+            if (y < out_height - 1) {
+                (*buffer)[(*buffer_len)++] = '\n';
+            }
             (*buffer)[*buffer_len] = '\0';
         }
     }

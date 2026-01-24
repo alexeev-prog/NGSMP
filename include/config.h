@@ -1,6 +1,7 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
+#include "ansi_converter.h"
 #define MIN_WIDTH 80
 #define MIN_HEIGHT 24
 #define DEFAULT_LEFT_RATIO 0.45f
@@ -23,6 +24,9 @@
 #define CROSSFADE_DURATION 2000
 #define FADE_IN_DURATION 500
 #define FADE_OUT_DURATION 500
+
+#define FAST_LOAD 1
+#define FULL_LOAD 0
 
 typedef enum
 {
@@ -49,6 +53,8 @@ extern unsigned char accent_r;
 extern unsigned char accent_g;
 extern unsigned char accent_b;
 extern int only_cover;
+extern int fast_mode;
+extern ConverterMode cover_mode;
 
 void update_terminal_size();
 

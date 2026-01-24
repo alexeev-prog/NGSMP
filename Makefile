@@ -1,7 +1,8 @@
 CC = gcc
 SRC_DIR = src
 INCLUDE_DIR = include
-CFLAGS = -Wall -Wextra -std=c99 -D_POSIX_C_SOURCE=200112L -I$(INCLUDE_DIR)
+DEBUG_CFLAGS = -fsanitize=leak -Wall -Wextra
+CFLAGS = -std=c99 -D_POSIX_C_SOURCE=200112L -I$(INCLUDE_DIR) $(DEBUG_CFLAGS) -O2
 LIBS = -lasound -lsndfile -lmpg123 -lpthread -ltag_c -lm
 TARGET = ngsmp
 INSTALL_DIR = /usr/local/bin
@@ -41,4 +42,17 @@ install: $(TARGET)
 	@sudo chmod +x $(INSTALL_DIR)/$(TARGET)
 	@echo "Installed to $(INSTALL_DIR)/$(TARGET)"
 
-.PHONY: all clean install
+deps:
+	@echo "Installing required dependencies..."
+	@echo "Audio libraries:"
+	@sudo apt-get update
+	@sudo apt-get install -y libasound2-dev libsndfile1-dev libmpg123-dev libtagc0-dev
+	@echo ""
+	@echo "Embedded cover extraction tools (optional but recommended):"
+	@echo "  Install one or more of:"
+	@echo "    sudo apt-get install -y ffmpeg"
+	@echo "    sudo apt-get install -y eyed3"
+	@echo "    sudo apt-get install -y python3-mutagen"
+	@echo "    sudo apt-get install -y mp3info"
+
+.PHONY: all clean install deps

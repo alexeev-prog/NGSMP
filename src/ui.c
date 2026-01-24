@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +13,6 @@
 #include "playlist.h"
 
 extern char custom_cover_path[512];
-extern ConverterMode cover_mode;
 
 extern unsigned char accent_r;
 extern unsigned char accent_g;
@@ -22,35 +22,140 @@ static char* get_play_indicator() {
     return playlist.playing ? "▶" : "⏸";
 }
 
-static void adjust_accent_color_for_brightness() {
-    float luminance = 0.2126f * accent_r + 0.7152f * accent_g + 0.0722f * accent_b;
-
-    if (luminance < 128) {
-        float factor = 128.0f / luminance;
-        accent_r = (unsigned char)(accent_r * factor);
-        accent_g = (unsigned char)(accent_g * factor);
-        accent_b = (unsigned char)(accent_b * factor);
-
-        if (accent_r > 255) {
-            accent_r = 255;
-        }
-        if (accent_g > 255) {
-            accent_g = 255;
-        }
-        if (accent_b > 255) {
-            accent_b = 255;
-        }
+void update_accent_color_from_cover(const char* cover_path) {
+    if (!cover_path || cover_path[0] == '\0') {
+        accent_r = 255;
+        accent_g = 255;
+        accent_b = 255;
+        return;
     }
+
+    ConverterImage img = converter_load_image(cover_path);
+    if (!img.data) {
+        accent_r = 255;
+        accent_g = 255;
+        accent_b = 255;
+        return;
+    }
+
+    ColorRGB accent = converter_find_accent_color(&img);
+    converter_free_image(&img);
+
+    accent_r = accent.r;
+    accent_g = accent.g;
+    accent_b = accent.b;
+}
+
+static void adjust_and_set_accent_color() {
+    float r = accent_r / 255.0f;
+    float g = accent_g / 255.0f;
+    float b = accent_b / 255.0f;
+
+    float max = fmaxf(fmaxf(r, g), b);
+    float min = fminf(fminf(r, g), b);
+    float delta = max - min;
+
+    float h = 0.0f, s = 0.0f, l = (max + min) * 0.5f;
+
+    if (delta > 0.0001f) {
+        s = delta / (1.0f - fabsf(2.0f * l - 1.0f));
+
+        if (fabsf(max - r) < 0.0001f) {
+            h = (g - b) / delta;
+            if (g < b) {
+                h += 6.0f;
+            }
+        } else if (fabsf(max - g) < 0.0001f) {
+            h = (b - r) / delta + 2.0f;
+        } else {
+            h = (r - g) / delta + 4.0f;
+        }
+        h /= 6.0f;
+    }
+
+    float target_lightness = l < 0.4f ? 0.6f : fminf(l * 1.15f, 0.85f);
+
+    if (l < 0.4f) {
+        float boost = target_lightness / l;
+        l = l * boost;
+        s = fminf(s * 0.95f, 0.9f);
+    } else if (l > 0.85f) {
+        l = 0.85f;
+        s = fmaxf(s * 0.9f, 0.3f);
+    } else {
+        s = fmaxf(s * 1.05f, 0.4f);
+    }
+
+    s = fminf(s, 0.95f);
+    l = fminf(l, 0.95f);
+
+    float chroma = (1.0f - fabsf(2.0f * l - 1.0f)) * s;
+    float h_prime = h * 6.0f;
+    float x = chroma * (1.0f - fabsf(fmodf(h_prime, 2.0f) - 1.0f));
+
+    float r1 = 0.0f, g1 = 0.0f, b1 = 0.0f;
+
+    if (h_prime < 1.0f) {
+        r1 = chroma;
+        g1 = x;
+        b1 = 0.0f;
+    } else if (h_prime < 2.0f) {
+        r1 = x;
+        g1 = chroma;
+        b1 = 0.0f;
+    } else if (h_prime < 3.0f) {
+        r1 = 0.0f;
+        g1 = chroma;
+        b1 = x;
+    } else if (h_prime < 4.0f) {
+        r1 = 0.0f;
+        g1 = x;
+        b1 = chroma;
+    } else if (h_prime < 5.0f) {
+        r1 = x;
+        g1 = 0.0f;
+        b1 = chroma;
+    } else {
+        r1 = chroma;
+        g1 = 0.0f;
+        b1 = x;
+    }
+
+    float m = l - chroma * 0.5f;
+    r1 += m;
+    g1 += m;
+    b1 += m;
+
+    unsigned char final_r = (unsigned char)(fminf(fmaxf(r1 * 255.0f, 0.0f), 255.0f));
+    unsigned char final_g = (unsigned char)(fminf(fmaxf(g1 * 255.0f, 0.0f), 255.0f));
+    unsigned char final_b = (unsigned char)(fminf(fmaxf(b1 * 255.0f, 0.0f), 255.0f));
+
+    float final_luminance = 0.2126f * final_r + 0.7152f * final_g + 0.0722f * final_b;
+    if (final_luminance < 48.0f) {
+        float scale = 48.0f / final_luminance;
+        float nr = final_r * scale;
+        float ng = final_g * scale;
+        float nb = final_b * scale;
+
+        float maxc = fmaxf(fmaxf(nr, ng), nb);
+        if (maxc > 255.0f) {
+            float normalize = 255.0f / maxc;
+            nr *= normalize;
+            ng *= normalize;
+            nb *= normalize;
+        }
+
+        final_r = (unsigned char)nr;
+        final_g = (unsigned char)ng;
+        final_b = (unsigned char)nb;
+    }
+
+    printf("\033[38;2;%d;%d;%dm", final_r, final_g, final_b);
 }
 
 static void print_accent_text(const char* text) {
-    adjust_accent_color_for_brightness();
-    printf("\033[38;2;%d;%d;%dm%s\033[0m", accent_r, accent_g, accent_b, text);
-}
-
-static void set_accent_color() {
-    adjust_accent_color_for_brightness();
-    printf("\033[38;2;%d;%d;%dm", accent_r, accent_g, accent_b);
+    adjust_and_set_accent_color();
+    printf("%s\033[0m", text);
 }
 
 static void reset_color() {
@@ -65,7 +170,7 @@ void clear_line_from(int row, int col) {
 void draw_center_line() {
     for (int i = 0; i < TERM_HEIGHT; i++) {
         set_cursor_position(i, LEFT_WIDTH);
-        set_accent_color();
+        adjust_and_set_accent_color();
         printf("│");
         reset_color();
     }
@@ -80,7 +185,7 @@ void draw_header() {
     print_accent_text(" NGSMP - Next Generation SwagMusicPlayer");
 
     set_cursor_position(1, LEFT_WIDTH + 1);
-    set_accent_color();
+    adjust_and_set_accent_color();
     for (int i = 0; i < RIGHT_WIDTH - 2; i++) {
         printf("─");
     }
@@ -159,13 +264,13 @@ void draw_volume_display() {
     int filled = (current_volume * bar_width) / MAX_VOLUME;
 
     set_cursor_position(2, LEFT_WIDTH + 15);
-    set_accent_color();
+    adjust_and_set_accent_color();
     printf("[");
     reset_color();
 
     for (int i = 0; i < bar_width; i++) {
         if (i < filled && !is_muted) {
-            set_accent_color();
+            adjust_and_set_accent_color();
             printf("█");
             reset_color();
         } else {
@@ -173,7 +278,7 @@ void draw_volume_display() {
         }
     }
 
-    set_accent_color();
+    adjust_and_set_accent_color();
     printf("]");
     reset_color();
 }
@@ -186,7 +291,7 @@ void draw_footer() {
     int footer_y = TERM_HEIGHT - 3;
 
     set_cursor_position(footer_y, LEFT_WIDTH + 1);
-    set_accent_color();
+    adjust_and_set_accent_color();
     for (int i = 0; i < RIGHT_WIDTH - 2; i++) {
         printf("─");
     }
@@ -259,13 +364,13 @@ void draw_progress_bar() {
 
         int filled = (int)(progress * bar_width);
 
-        set_accent_color();
+        adjust_and_set_accent_color();
         printf("[");
         reset_color();
 
         for (int i = 0; i < bar_width; i++) {
             if (i < filled) {
-                set_accent_color();
+                adjust_and_set_accent_color();
                 printf("█");
                 reset_color();
             } else {
@@ -273,7 +378,7 @@ void draw_progress_bar() {
             }
         }
 
-        set_accent_color();
+        adjust_and_set_accent_color();
         printf("] ");
         reset_color();
 
@@ -283,13 +388,13 @@ void draw_progress_bar() {
 
         printf("%s / %s", elapsed, total);
     } else {
-        set_accent_color();
+        adjust_and_set_accent_color();
         printf("[");
         reset_color();
         for (int i = 0; i < bar_width; i++) {
             printf("░");
         }
-        set_accent_color();
+        adjust_and_set_accent_color();
         printf("] --:-- / --:--");
         reset_color();
     }
@@ -345,7 +450,7 @@ void draw_playlist() {
     }
 
     set_cursor_position(start_y - 1, LEFT_WIDTH + 1);
-    set_accent_color();
+    adjust_and_set_accent_color();
     for (int i = 0; i < RIGHT_WIDTH - 2; i++) {
         printf("─");
     }
@@ -395,7 +500,7 @@ void draw_playlist() {
         }
 
         if (track_index == playlist.current) {
-            set_accent_color();
+            adjust_and_set_accent_color();
             printf(" ▶ %2d. %s", track_index + 1, track_display);
             reset_color();
         } else {
@@ -461,7 +566,7 @@ void display_left_panel() {
 
     for (int y = 0; y < TERM_HEIGHT; y++) {
         set_cursor_position(y, 0);
-        set_accent_color();
+        adjust_and_set_accent_color();
         printf("│");
         reset_color();
     }
@@ -471,13 +576,17 @@ void display_left_panel() {
     if (playlist.count > 0 && playlist.current < playlist.count) {
         Track* current_track = &playlist.tracks[playlist.current];
 
-        if (current_track->has_embedded_cover && access(current_track->cover_path, F_OK) == 0) {
-            cover_path = current_track->cover_path;
+        if (current_track->has_embedded_cover) {
+            struct stat st;
+            if (stat(current_track->cover_path, &st) == 0 && st.st_size > 1000) {
+                cover_path = current_track->cover_path;
+            }
         }
     }
 
     if (cover_path == NULL && custom_cover_path[0] != '\0') {
-        if (access(custom_cover_path, F_OK) == 0) {
+        struct stat st;
+        if (stat(custom_cover_path, &st) == 0 && st.st_size > 1000) {
             cover_path = custom_cover_path;
         }
     }
@@ -491,8 +600,21 @@ void display_left_panel() {
         int msg_x = (LEFT_WIDTH - 11) / 2;
         if (msg_y >= 0 && msg_y < TERM_HEIGHT && msg_x >= 0 && msg_x + 11 < LEFT_WIDTH) {
             set_cursor_position(msg_y, msg_x);
-            set_accent_color();
+            adjust_and_set_accent_color();
             printf("No album art");
+            reset_color();
+        }
+        return;
+    }
+
+    struct stat st;
+    if (stat(cover_path, &st) != 0 || st.st_size < 1000) {
+        int msg_y = TERM_HEIGHT / 2;
+        int msg_x = (LEFT_WIDTH - 15) / 2;
+        if (msg_y >= 0 && msg_y < TERM_HEIGHT && msg_x >= 0 && msg_x + 15 < LEFT_WIDTH) {
+            set_cursor_position(msg_y, msg_x);
+            adjust_and_set_accent_color();
+            printf("Cover not found");
             reset_color();
         }
         return;
@@ -504,7 +626,7 @@ void display_left_panel() {
         int msg_x = (LEFT_WIDTH - 12) / 2;
         if (msg_y >= 0 && msg_y < TERM_HEIGHT && msg_x >= 0 && msg_x + 12 < LEFT_WIDTH) {
             set_cursor_position(msg_y, msg_x);
-            set_accent_color();
+            adjust_and_set_accent_color();
             printf("Error loading");
             reset_color();
         }
@@ -525,6 +647,7 @@ void display_left_panel() {
 
     char* line_start = ansi_art;
     int line_num = 0;
+    int lines_printed = 0;
 
     while (*line_start && line_num < IMAGE_HEIGHT && (start_y + line_num) < TERM_HEIGHT) {
         char* line_end = strchr(line_start, '\n');
@@ -536,6 +659,7 @@ void display_left_panel() {
         if (line_len > 0) {
             set_cursor_position(start_y + line_num, start_x);
             printf("%s", line_start);
+            lines_printed++;
         }
 
         line_num++;
@@ -545,6 +669,12 @@ void display_left_panel() {
         } else {
             break;
         }
+    }
+
+    // Заполняем оставшиеся строки пробелами
+    for (int i = lines_printed; i < IMAGE_HEIGHT && (start_y + i) < TERM_HEIGHT; i++) {
+        set_cursor_position(start_y + i, start_x);
+        printf("%*s", IMAGE_WIDTH, " ");
     }
 
     printf("\033[0m");
