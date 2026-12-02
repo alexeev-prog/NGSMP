@@ -8,6 +8,8 @@
 
 void draw_interface(void);
 void ui_resize_tick(void);
+void ui_begin_navigation(void);
+void draw_navigation_update(void);
 void draw_progress_only(void);
 void draw_visualizer_only(void);
 void draw_playlist_only(void);

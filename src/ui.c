@@ -66,6 +66,9 @@ static int lazy_metadata_pending = 0;
 static int resize_pending = 0;
 static long long resize_deadline_ms = 0;
 static long long last_secondary_refresh = 0;
+static int nav_active = 0;
+static long long nav_deadline_ms = 0;
+static long long last_nav_draw_ms = 0;
 static int mouse_x = 0;
 static int mouse_y = 0;
 static int mouse_button = 0;
@@ -819,8 +822,8 @@ static void draw_playlist(void) {
         }
     }
 
-    if (fast_mode) {
-        int budget = 6;
+    if (fast_mode && !nav_active) {
+        int budget = 16;
 
         for (int i = 0; i < rows && budget > 0; i++) {
             int index = playlist_offset + i;
@@ -1008,6 +1011,15 @@ void display_left_panel(void) {
     int art_area = TERM_HEIGHT - visualizer_rows;
     if (art_area < 6) {
         art_area = 6;
+    }
+
+    if (!nav_active && playlist.count > 0 && playlist.current >= 0 && playlist.current < playlist.count) {
+        Track* current_track = &playlist.tracks[playlist.current];
+        if (!only_cover && !current_track->cover_extracted) {
+            current_track->has_embedded_cover =
+                extract_embedded_cover(current_track->filename, current_track->cover_path);
+            current_track->cover_extracted = 1;
+        }
     }
 
     char cover_path[COVER_PATH_MAX];
@@ -2089,6 +2101,49 @@ void ui_resize_tick(void) {
         resize_pending = 0;
         draw_interface();
     }
+
+    if (nav_active && now >= nav_deadline_ms && !resize_pending) {
+        nav_active = 0;
+        finish_track_navigation();
+        draw_interface();
+    }
+}
+
+void ui_begin_navigation(void) {
+    nav_active = 1;
+    nav_deadline_ms = now_ms() + NAV_SETTLE_MS;
+}
+
+void draw_navigation_update(void) {
+    pthread_mutex_lock(&draw_mutex);
+
+    if (!layout_is_current() || resize_pending) {
+        pthread_mutex_unlock(&draw_mutex);
+        return;
+    }
+
+    if (help_visible || popup_mode != POPUP_NONE) {
+        pthread_mutex_unlock(&draw_mutex);
+        return;
+    }
+
+    long long now = now_ms();
+    if (now - last_nav_draw_ms < 30) {
+        pthread_mutex_unlock(&draw_mutex);
+        return;
+    }
+    last_nav_draw_ms = now;
+
+    if (TERM_WIDTH >= MIN_WIDTH && TERM_HEIGHT >= MIN_HEIGHT) {
+        printf("\033[?25l");
+        draw_track_info();
+        draw_progress_bar();
+        draw_playlist();
+        draw_status_line();
+        fflush(stdout);
+    }
+
+    pthread_mutex_unlock(&draw_mutex);
 }
 
 void draw_interface(void) {
@@ -2180,7 +2235,7 @@ void draw_progress_only(void) {
 
         if (lazy_metadata_pending && playlist.count > 0) {
             static long long last_metadata_refresh = 0;
-            if (now - last_metadata_refresh >= 300) {
+            if (now - last_metadata_refresh >= 150) {
                 last_metadata_refresh = now;
                 draw_playlist();
             }
@@ -2519,14 +2574,14 @@ static void handle_mouse_event(void) {
     }
 }
 
-int read_key(void) {
+static int read_key_with_timeout(int timeout_us) {
     struct timeval tv;
     fd_set fds;
 
     FD_ZERO(&fds);
     FD_SET(STDIN_FILENO, &fds);
-    tv.tv_sec = 0;
-    tv.tv_usec = 50000;
+    tv.tv_sec = timeout_us / 1000000;
+    tv.tv_usec = timeout_us % 1000000;
 
     if (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) <= 0) {
         return -1;
@@ -2544,7 +2599,7 @@ int read_key(void) {
     FD_ZERO(&fds);
     FD_SET(STDIN_FILENO, &fds);
     tv.tv_sec = 0;
-    tv.tv_usec = 30000;
+    tv.tv_usec = (timeout_us > 0) ? 30000 : 3000;
 
     if (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) <= 0) {
         return 27;
@@ -2632,52 +2687,22 @@ int read_key(void) {
     return -1;
 }
 
-void handle_input(void) {
-    int key = read_key();
-    if (key < 0) {
-        return;
-    }
+int read_key(void) {
+    return read_key_with_timeout(50000);
+}
 
-    if (popup_mode != POPUP_NONE) {
-        handle_popup_key(key);
-        return;
-    }
+static int read_key_available(void) {
+    return read_key_with_timeout(0);
+}
 
-    if (scrub_active) {
-        handle_scrub_key(key);
-        return;
-    }
-
-    if (key == KEY_MOUSE_EVENT) {
-        handle_mouse_event();
-        return;
-    }
-
+static void handle_action_key(int key) {
     switch (key) {
-        case KEY_RIGHT:
         case 'n':
             next_track();
             break;
 
-        case KEY_LEFT:
         case 'p':
             prev_track();
-            break;
-
-        case KEY_UP:
-            change_volume(VOLUME_STEP);
-            break;
-
-        case KEY_DOWN:
-            change_volume(-VOLUME_STEP);
-            break;
-
-        case KEY_PGUP:
-            change_volume(VOLUME_STEP * 2);
-            break;
-
-        case KEY_PGDN:
-            change_volume(-VOLUME_STEP * 2);
             break;
 
         case '+':
@@ -2779,6 +2804,97 @@ void handle_input(void) {
 
         default:
             break;
+    }
+}
+
+void handle_input(void) {
+    if (popup_mode != POPUP_NONE) {
+        int key = read_key();
+        if (key >= 0) {
+            handle_popup_key(key);
+        }
+        return;
+    }
+
+    if (scrub_active) {
+        int key = read_key();
+        if (key >= 0) {
+            handle_scrub_key(key);
+        }
+        return;
+    }
+
+    int nav_steps = 0;
+    int volume_delta = 0;
+    int processed = 0;
+    int key;
+
+    while (processed < 64 && (key = read_key_available()) >= 0) {
+        processed++;
+
+        if (key == KEY_MOUSE_EVENT) {
+            if (nav_steps != 0) {
+                move_track_cursor(nav_steps);
+                nav_steps = 0;
+            }
+            if (volume_delta != 0) {
+                change_volume(volume_delta);
+                volume_delta = 0;
+            }
+            handle_mouse_event();
+            continue;
+        }
+
+        switch (key) {
+            case KEY_LEFT:
+                nav_steps--;
+                continue;
+
+            case KEY_RIGHT:
+                nav_steps++;
+                continue;
+
+            case KEY_UP:
+                volume_delta += VOLUME_STEP;
+                continue;
+
+            case KEY_DOWN:
+                volume_delta -= VOLUME_STEP;
+                continue;
+
+            case KEY_PGUP:
+                volume_delta += VOLUME_STEP * 2;
+                continue;
+
+            case KEY_PGDN:
+                volume_delta -= VOLUME_STEP * 2;
+                continue;
+
+            default:
+                break;
+        }
+
+        if (nav_steps != 0) {
+            move_track_cursor(nav_steps);
+            nav_steps = 0;
+        }
+        if (volume_delta != 0) {
+            change_volume(volume_delta);
+            volume_delta = 0;
+        }
+
+        handle_action_key(key);
+
+        if (popup_mode != POPUP_NONE || scrub_active || !audio_thread_running) {
+            break;
+        }
+    }
+
+    if (nav_steps != 0) {
+        move_track_cursor(nav_steps);
+    }
+    if (volume_delta != 0) {
+        change_volume(volume_delta);
     }
 }
 

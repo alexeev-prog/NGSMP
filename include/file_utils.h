@@ -35,8 +35,7 @@ int check_tiv_available();
 int is_supported_image_file(const char* path);
 char* find_cover_image(const char* directory);
 char* render_image_to_ansi(const char* image_path, ConverterMode mode);
-char* render_image_to_ansi_sized(
-    const char* image_path, ConverterMode mode, int width, int height);
+char* render_image_to_ansi_sized(const char* image_path, ConverterMode mode, int width, int height);
 char* get_cached_cover(const char* cover_path,
                        ConverterMode mode,
                        int width,

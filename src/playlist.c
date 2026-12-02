@@ -19,6 +19,8 @@
 #include "file_utils.h"
 #include "ui.h"
 
+static int nav_resume_playing = 0;
+
 static void format_file_size(long size, char* buffer, size_t buf_size) {
     if (size < 0) {
         size = 0;
@@ -528,15 +530,54 @@ void prepare_track(int index) {
     ensure_track_metadata(index);
 
     Track* track = &playlist.tracks[index];
-    if (!track->cover_extracted && !only_cover) {
-        track->has_embedded_cover = extract_embedded_cover(track->filename, track->cover_path);
-        track->cover_extracted = 1;
-    }
-
     track->time_remaining = track->duration;
 }
 
+void move_track_cursor(int delta) {
+    if (playlist.count == 0 || delta == 0) {
+        return;
+    }
+
+    int target = playlist.current + delta;
+    if (target < 0) {
+        target = 0;
+    }
+    if (target >= playlist.count) {
+        target = playlist.count - 1;
+    }
+    if (target == playlist.current) {
+        return;
+    }
+
+    int was_playing = playlist.playing;
+
+    if (playback_thread_running || playlist.playing) {
+        stop_playback();
+    }
+    if (was_playing) {
+        nav_resume_playing = 1;
+    }
+
+    playlist.current = target;
+    playlist.position = 0;
+
+    prepare_track(target);
+
+    ui_begin_navigation();
+    update_playlist_offset();
+    draw_navigation_update();
+}
+
+void finish_track_navigation(void) {
+    if (nav_resume_playing) {
+        nav_resume_playing = 0;
+        start_playback();
+    }
+}
+
 void start_playback(void) {
+    nav_resume_playing = 0;
+
     if (playlist.count == 0 || playlist.current < 0 || playlist.current >= playlist.count) {
         return;
     }
@@ -566,6 +607,8 @@ void start_playback(void) {
 }
 
 void next_track() {
+    nav_resume_playing = 0;
+
     if (playlist.count == 0) {
         return;
     }
@@ -599,11 +642,14 @@ void next_track() {
         start_playback();
     }
 
+    ui_begin_navigation();
     update_playlist_offset();
-    draw_interface();
+    draw_navigation_update();
 }
 
 void prev_track() {
+    nav_resume_playing = 0;
+
     if (playlist.count == 0) {
         return;
     }
@@ -637,11 +683,14 @@ void prev_track() {
         start_playback();
     }
 
+    ui_begin_navigation();
     update_playlist_offset();
-    draw_interface();
+    draw_navigation_update();
 }
 
 void toggle_pause() {
+    nav_resume_playing = 0;
+
     if (playlist.count == 0) {
         return;
     }
@@ -691,6 +740,8 @@ void seek_relative(int delta_seconds) {
 }
 
 void go_to_track(int index) {
+    nav_resume_playing = 0;
+
     if (playlist.count == 0) {
         return;
     }
@@ -721,11 +772,14 @@ void go_to_track(int index) {
         start_playback();
     }
 
+    ui_begin_navigation();
     update_playlist_offset();
-    draw_interface();
+    draw_navigation_update();
 }
 
 void auto_next_track() {
+    nav_resume_playing = 0;
+
     if (playlist.count == 0) {
         return;
     }
@@ -790,5 +844,6 @@ void auto_next_track() {
         start_playback();
     }
 
-    draw_interface();
+    ui_begin_navigation();
+    draw_navigation_update();
 }
