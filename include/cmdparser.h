@@ -252,17 +252,38 @@ int parse_options_from(
  * @return int Index of first positional argument or -1 on error
  */
 int parse_options(int argc, char** argv, struct CommandOption* options, size_t options_count) {
-    int result = parse_options_from(argc, argv, options, options_count, 1);
+    int first_positional = -1;
+    int i = 1;
 
-    while (result < argc && result >= 0) {
-        int old_result = result;
-        result = parse_options_from(argc, argv, options, options_count, result);
-        if (result == old_result) {
+    while (i < argc) {
+        const char* arg = argv[i];
+
+        if (strcmp(arg, "--") == 0) {
+            if (first_positional < 0 && i + 1 < argc) {
+                first_positional = i + 1;
+            }
             break;
         }
+
+        if (arg[0] == '-' && arg[1] != '\0') {
+            int next = parse_options_from(argc, argv, options, options_count, i);
+            if (next < 0) {
+                return -1;
+            }
+            if (next == i) {
+                break;
+            }
+            i = next;
+            continue;
+        }
+
+        if (first_positional < 0) {
+            first_positional = i;
+        }
+        i++;
     }
 
-    return result;
+    return first_positional < 0 ? argc : first_positional;
 }
 
 #endif    // CMDPARSER_H

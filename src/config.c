@@ -19,44 +19,63 @@ int playlist_offset = 0;
 PlaybackMode playback_mode = PLAYBACK_MODE_NORMAL;
 int only_cover = 0;
 int fast_mode = 0;
+int visualizer_enabled = 1;
+int cava_enabled = 1;
+int visualizer_bars = VISUALIZER_DEFAULT_BARS;
+int visualizer_fps = VISUALIZER_DEFAULT_FPS;
+int gradient_enabled = 1;
+int animations_enabled = 1;
+int help_visible = 0;
 
-unsigned char accent_r = 255;
-unsigned char accent_g = 255;
+unsigned char accent_r = 128;
+unsigned char accent_g = 170;
 unsigned char accent_b = 255;
 
 void update_terminal_size() {
     struct winsize w;
 
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0) {
-        if (w.ws_col >= MIN_WIDTH && w.ws_row >= MIN_HEIGHT) {
+        if (w.ws_col > 0) {
             TERM_WIDTH = w.ws_col;
-            TERM_HEIGHT = w.ws_row;
-
-            LEFT_WIDTH = (int)(TERM_WIDTH * DEFAULT_LEFT_RATIO);
-            if (LEFT_WIDTH < 40) {
-                LEFT_WIDTH = 40;
-            }
-            if (LEFT_WIDTH > TERM_WIDTH - 50) {
-                LEFT_WIDTH = TERM_WIDTH - 50;
-            }
-
-            RIGHT_WIDTH = TERM_WIDTH - LEFT_WIDTH - 1;
-
-            IMAGE_WIDTH = LEFT_WIDTH - 8;
-            if (IMAGE_WIDTH > 70) {
-                IMAGE_WIDTH = 70;
-            }
-            if (IMAGE_WIDTH < 30) {
-                IMAGE_WIDTH = 30;
-            }
-
-            IMAGE_HEIGHT = IMAGE_WIDTH / 2;
-            if (IMAGE_HEIGHT > TERM_HEIGHT - 4) {
-                IMAGE_HEIGHT = TERM_HEIGHT - 4;
-            }
-            if (IMAGE_HEIGHT < 12) {
-                IMAGE_HEIGHT = 12;
-            }
         }
+        if (w.ws_row > 0) {
+            TERM_HEIGHT = w.ws_row;
+        }
+    }
+
+    LEFT_WIDTH = (int)(TERM_WIDTH * DEFAULT_LEFT_RATIO);
+    if (LEFT_WIDTH < 40) {
+        LEFT_WIDTH = 40;
+    }
+    if (LEFT_WIDTH > TERM_WIDTH - 20) {
+        LEFT_WIDTH = TERM_WIDTH - 20;
+    }
+    if (LEFT_WIDTH < 10) {
+        LEFT_WIDTH = 10;
+    }
+
+    RIGHT_WIDTH = TERM_WIDTH - LEFT_WIDTH - 1;
+    if (RIGHT_WIDTH < 1) {
+        RIGHT_WIDTH = 1;
+    }
+
+    IMAGE_WIDTH = LEFT_WIDTH - 8;
+    if (IMAGE_WIDTH > 70) {
+        IMAGE_WIDTH = 70;
+    }
+    if (IMAGE_WIDTH < 24) {
+        IMAGE_WIDTH = 24;
+    }
+
+    IMAGE_HEIGHT = IMAGE_WIDTH / 2;
+    int max_image_height = TERM_HEIGHT - 4;
+    if (visualizer_enabled && max_image_height > VISUALIZER_HEIGHT) {
+        max_image_height -= VISUALIZER_HEIGHT;
+    }
+    if (IMAGE_HEIGHT > max_image_height) {
+        IMAGE_HEIGHT = max_image_height;
+    }
+    if (IMAGE_HEIGHT < 8) {
+        IMAGE_HEIGHT = 8;
     }
 }

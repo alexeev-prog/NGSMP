@@ -1,28 +1,33 @@
 #ifndef UI_H
 #define UI_H
 
+#include <stddef.h>
+
 #include "file_utils.h"
 #include "player.h"
 
-void draw_interface();
-void display_left_panel();
-void draw_timer_only();
-void draw_status_only();
-void draw_track_list_only();
-void draw_progress_bar();
-void draw_volume_display();
+void draw_interface(void);
+void ui_resize_tick(void);
+void draw_progress_only(void);
+void draw_visualizer_only(void);
+void draw_playlist_only(void);
+void draw_volume_only(void);
+void draw_status_only(void);
+void display_left_panel(void);
+void update_playlist_offset(void);
+void clear_line_from(int row, int col);
+void update_accent_color_from_cover(const char* cover_path);
+void handle_input(void);
+int read_key(void);
 void format_time(int seconds, char* buffer, size_t size);
 char* format_duration(int seconds);
-int read_key();
-void handle_input();
-void draw_header();
-void draw_footer();
-void draw_playlist();
-void draw_track_info();
-void draw_center_line();
-void update_playlist_offset();
-void clear_line_from(int row, int col);
-void display_left_panel_instant();
-void update_accent_color_from_cover(const char* cover_path);
+void toggle_mute(void);
+void change_volume(int delta);
+void cycle_playback_mode(void);
+void msleep(int milliseconds);
+void enable_raw_mode(void);
+void disable_raw_mode(void);
+void clear_screen(void);
+void set_cursor_position(int row, int col);
 
 #endif
